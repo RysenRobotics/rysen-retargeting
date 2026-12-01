@@ -26,23 +26,23 @@ manager 必须与独立部署的 ApexHand SDK ROS 后端使用相同的 `ROS_DOM
 | 服务 | 类型 | 作用 |
 | --- | --- | --- |
 | `/rysen/apexhand/start_manus_teleop` | `rysen_apexhand_msgs/srv/StartTeleop` | 启动、停止或查询遥操作。 |
-| `/rysen/apexhand/start_manus_calibration_new` | `teleoperation_hand_manus_manager_msgs/srv/ManusCalibrationNew` | 启动标定或确认一个步骤。 |
+| `/rysen/apexhand/start_manus_calibration_new` | `teleoperation_hand_manus_manager_msgs/srv/ManusCalibrationNew` | 启动标定、单步重标定或确认一个步骤。 |
 | `/rysen/apexhand/manus_calibration_new/status` | `teleoperation_hand_manus_manager_msgs/srv/ManusCalibrationNew` | 查看标定状态。 |
 | `/rysen/apexhand/manus_calibration_new/cancel` | `teleoperation_hand_manus_manager_msgs/srv/ManusCalibrationNew` | 取消标定并回收其子进程。 |
 
 ## 新版标定
 
-标定需要可用的 X11 显示。manager 会打开 MuJoCo Viewer，随后打开 Tk 微调窗口。可选择启动
-`3xyz` 或`9xyz` 标定，推荐使用`3xyz` 。以右手`3xyz` 为例：
+标定需要可用的 X11 显示。manager 会打开 MuJoCo Viewer，随后打开 Tk 微调窗口。推荐使用支持
+拇指指腹对指的 `5xyz`；`3xyz` 用于快速标定或兼容模式。以下以右手 `5xyz` 为例：
 
 ```bash
 ros2 service call /rysen/apexhand/start_manus_calibration_new \
   teleoperation_hand_manus_manager_msgs/srv/ManusCalibrationNew \
-  "{side: 'right', mode: '3xyz', calibration_id: 'operator_a'}"
+  "{side: 'right', mode: '5xyz', calibration_id: 'operator_a'}"
 ```
 
-接下来持续启动服务响应 `status`与确认`confirm`，	
-服务响应和 `status` 会告诉你当前 `phase` 与下一步：
+启动响应会说明第一个姿态。摆好姿态后，调用下方的 `confirm` 一次，并保持姿态直到命令返回。
+采集完成后，`phase` 表示当前阶段，`message` 会提示下一步。也可以随时查询状态：
 
 ```bash
 ros2 service call /rysen/apexhand/manus_calibration_new/status \
@@ -50,11 +50,13 @@ ros2 service call /rysen/apexhand/manus_calibration_new/status \
   "{side: 'right'}"
 ```
 
-`3xyz` 需要依次保持每个姿态稳定，然后各调用一次 `confirm`：
+`5xyz` 依次采集以下五个姿态。每个姿态保持稳定后调用一次 `confirm`：
 
 1. 四指平放：四指并拢平放于桌面上，魔术贴置于桌沿外；`awaiting_four_finger_flat_trigger`。
 2. 四指近指关节弯曲 90°：四指离开桌面，近指关节弯曲 90°，中指节、远指节伸直；`awaiting_four_finger_mcp_flexion_90_trigger`。
-3. 握持圆柱体：要求拇指与食指接触（无需正对），食指、中指、无名指定位块连线与 Y 轴平行；`awaiting_cylinder_grasp_trigger`。
+3. 握持圆柱体：拇指接触食指即可，无需精确对指；食指、中指、无名指定位块连线与 Y 轴平行；`awaiting_cylinder_grasp_trigger`。
+4. 拇指接触食指指根靠拇指一侧的侧面；`awaiting_thumb_index_root_contact_trigger`。
+5. 拇指接触无名指指根靠拇指一侧的侧面；`awaiting_thumb_ring_root_contact_trigger`。
 
 ```bash
 ros2 service call /rysen/apexhand/start_manus_calibration_new \
@@ -62,14 +64,25 @@ ros2 service call /rysen/apexhand/start_manus_calibration_new \
   "{action: 'confirm', side: 'right'}"
 ```
 
-三次采样后，`awaiting_manual_xyz_trigger` 会打开 Tk 窗口。
+完成五次采样后，`awaiting_manual_xyz_trigger` 会打开 Tk 窗口。
 尝试做出拇指与食指、中指、无名指的捏合动作，依据仿真模型，调整拇指相对于四指的位置，使捏合时模型微微穿模，调整完成后在窗口中点击 **Confirm**。
 这一步只接受 XYZ 微调；服务接着会显示 `awaiting_activation_trigger`。
 此时还必须再调用一次同样的ROS `confirm` 命令。
 只有返回 `phase=complete`，JSON 文件才真正保存并成为当前 profile。
 
 
-`9xyz` 遵循同一规则，但会多出六个捏合/指根接触姿态。始终以 `status` 服务的响应为准。
+`3xyz` 使用相同流程，但只需要前三个姿态。始终以服务响应或 `status` 为准。
+
+### 单步重新标定
+
+若要重新采集已有右手 `5xyz` profile `operator_a` 的第 4 步，可在启动标定时传入 `step: '4'`。
+按提示完成姿态后，调用一次相同的 `confirm` 命令保存该步骤：
+
+```bash
+ros2 service call /rysen/apexhand/start_manus_calibration_new \
+  teleoperation_hand_manus_manager_msgs/srv/ManusCalibrationNew \
+  "{side: 'right', mode: '5xyz', calibration_id: 'operator_a', step: '4'}"
+```
 
 取消未完成的标定：
 
@@ -82,15 +95,18 @@ ros2 service call /rysen/apexhand/manus_calibration_new/cancel \
 完成的 profile 保存在宿主机 `calibration/`：
 
 ```text
-operator_a_right_3xyz.json
+operator_a_right_5xyz.json
 active_profiles.json
 ```
 
-manager 重启后会恢复 `active_profiles.json`。失败或取消的标定不会覆盖之前成功的 profile。
+manager 重启后会恢复 `active_profiles.json`。失败或取消的标定不会覆盖之前成功的 profile。没有
+进行中的标定会话时，`status` 会返回 `phase=idle`；其中的 `calibration_file` 仍指向该侧当前有效的
+profile 文件。
 
 ## 遥操作
 
-`StartTeleop` 使用 `CODE:IP` 格式。
+`StartTeleop` 使用 `CODE:IP` 格式。启动遥操作时，可在 `command` 字符串中追加
+`calibration_id=<ID>`，以选择指定标定 profile。
 
 | Code | 功能 | 示例 |
 | --- | --- | --- |
@@ -101,12 +117,12 @@ manager 重启后会恢复 `active_profiles.json`。失败或取消的标定不�
 
 旧版的 `11`、`21` 无对指命令在新版中没有对应实现，请使用 `1` 或 `2`。
 
-启动右手：
+使用 `operator_a` profile 启动右手：
 
 ```bash
 ros2 service call /rysen/apexhand/start_manus_teleop \
   rysen_apexhand_msgs/srv/StartTeleop \
-  "{command: '2:192.168.0.103'}"
+  "{command: '2:192.168.0.103 calibration_id=operator_a'}"
 ```
 
 查询和停止：
@@ -150,5 +166,5 @@ ros2 topic hz \
 | 服务成功但手不动 | 确认外部 SDK ROS 后端正在运行，正确 IP 的手已连接和使能，并订阅 `move_j_control_follow_command`。 |
 | 不显示标定界面；日志有 `Authorization required` 或 `X11: Failed to open display` | 在桌面终端执行 `echo "$DISPLAY"`，将输出写入 `.env` 的 `DISPLAY`，再执行 `docker compose up -d --force-recreate`。 |
 | 四指X与Z方向经过XYZ微调仍无法同时满足 | 重新标定，注意`awaiting_cylinder_grasp_trigger`中 食指、中指、无名指定位块连线与 Y 轴平行。或进行如下调整：“若某一手指在标定后X/Z相较期望偏小，该步标定时向X/Z减小方向调整对应手指。若某一手指在标定后X/Z相较期望偏大，该步标定时向X/Z增大方向调整对应手指。”|
-| 四指Y方向经过XYZ微调仍无法同时满足  | 尝试使用9xyz标定。|
-| 捏合时存在间隙 |XYZ微调过程调节为微小穿模，以保持捏合力度。 XYZ微调为调整拇指与四指的相对位置，Y 直接改变拇指，X/Z 通过四指沿相反方向移动来形成等效的拇指相对位移。|
+| 四指 Y 方向经过 XYZ 微调仍无法同时满足 | 使用 `5xyz` 重新标定。 |
+| 捏合时存在间隙 | 在 XYZ 微调中让仿真指尖轻微穿模，以保持捏合力度。X、Y 直接移动拇指；Z 通过向相反方向移动四指，形成等效的拇指相对位移。 |
